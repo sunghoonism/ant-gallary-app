@@ -25,6 +25,7 @@
     <string name="select_folder">フォルダを選択</string>
     <string name="delete">削除</string>
     <string name="move">移動</string>
+    <string name="share">共有</string>
     <string name="selected_items">%1$d件選択</string>
     <string name="delete_confirm">%1$d項目を削除しますか？</string>
     <string name="delete_success">項目が削除されました</string>

@@ -25,6 +25,7 @@
     <string name="select_folder">फ़ोल्डर चुनें</string>
     <string name="delete">हटाएं</string>
     <string name="move">स्थानांतरित करें</string>
+    <string name="share">साझा करें</string>
     <string name="selected_items">%1$d चयनित</string>
     <string name="delete_confirm">%1$d आइटम हटाएं?</string>
     <string name="delete_success">आइटम हटाए गए</string>

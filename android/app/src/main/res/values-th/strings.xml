@@ -25,6 +25,7 @@
     <string name="select_folder">เลือกโฟลเดอร์</string>
     <string name="delete">ลบ</string>
     <string name="move">ย้าย</string>
+    <string name="share">แชร์</string>
     <string name="selected_items">เลือกแล้ว %1$d รายการ</string>
     <string name="delete_confirm">ลบ %1$d รายการ?</string>
     <string name="delete_success">ลบรายการแล้ว</string>

@@ -25,6 +25,7 @@
     <string name="select_folder">Selecionar Pasta</string>
     <string name="delete">Excluir</string>
     <string name="move">Mover</string>
+    <string name="share">Compartilhar</string>
     <string name="selected_items">%1$d selecionados</string>
     <string name="delete_confirm">Excluir %1$d itens?</string>
     <string name="delete_success">Itens excluídos</string>

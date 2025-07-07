@@ -25,6 +25,7 @@
     <string name="select_folder">Klasör Seç</string>
     <string name="delete">Sil</string>
     <string name="move">Taşı</string>
+    <string name="share">Paylaş</string>
     <string name="selected_items">%1$d seçildi</string>
     <string name="delete_confirm">%1$d öğe silinsin mi?</string>
     <string name="delete_success">Öğeler silindi</string>

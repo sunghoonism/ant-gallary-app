@@ -25,6 +25,7 @@
     <string name="select_folder">Chọn thư mục</string>
     <string name="delete">Xóa</string>
     <string name="move">Di chuyển</string>
+    <string name="share">Chia sẻ</string>
     <string name="selected_items">Đã chọn %1$d</string>
     <string name="delete_confirm">Xóa %1$d mục?</string>
     <string name="delete_success">Đã xóa các mục</string>

@@ -25,6 +25,7 @@
     <string name="select_folder">Pilih Folder</string>
     <string name="delete">Hapus</string>
     <string name="move">Pindah</string>
+    <string name="share">Bagikan</string>
     <string name="selected_items">%1$d dipilih</string>
     <string name="delete_confirm">Hapus %1$d item?</string>
     <string name="delete_success">Item dihapus</string>

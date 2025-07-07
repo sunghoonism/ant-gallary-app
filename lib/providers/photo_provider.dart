@@ -4,6 +4,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path/path.dart' as path;
 import 'package:flutter/services.dart';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import '../models/photo_folder.dart';
 
 class PhotoProvider extends ChangeNotifier {
@@ -23,6 +25,15 @@ class PhotoProvider extends ChangeNotifier {
   bool _isSelectionMode = false;
   final Set<File> _selectedPhotos = {};
 
+  // 썸네일 캐시
+  final Map<String, Uint8List> _thumbnailCache = {};
+  Directory? _cacheDir;
+
+  // 배치 로딩 관련
+  static const int _batchSize = 20;
+  int _currentBatch = 0;
+  bool _hasMorePhotos = true;
+
   List<PhotoFolder> get folders => _folders;
   List<File> get photos => _photos;
   File? get selectedPhoto => _selectedPhoto;
@@ -34,6 +45,12 @@ class PhotoProvider extends ChangeNotifier {
   bool get isSelectionMode => _isSelectionMode;
   Set<File> get selectedPhotos => _selectedPhotos;
   int get selectedCount => _selectedPhotos.length;
+
+  // 배치 로딩 getter
+  bool get hasMorePhotos => _hasMorePhotos;
+
+  // 썸네일 캐시 getter
+  Uint8List? getThumbnail(String filePath) => _thumbnailCache[filePath];
 
   // 권한 이벤트 스트림
   static const EventChannel _permissionEventChannel =
@@ -57,6 +74,9 @@ class PhotoProvider extends ChangeNotifier {
   Future<void> _initAsync() async {
     if (_initialized) return;
     try {
+      // 캐시 디렉토리 초기화
+      await _initCacheDirectory();
+      
       // 권한 요청
       bool permissionGranted = false;
       
@@ -104,6 +124,70 @@ class PhotoProvider extends ChangeNotifier {
       debugPrint(_error);
       notifyListeners();
     }
+  }
+
+  // 캐시 디렉토리 초기화
+  Future<void> _initCacheDirectory() async {
+    try {
+      final Directory tempDir = await getTemporaryDirectory();
+      _cacheDir = Directory(path.join(tempDir.path, 'thumbnails'));
+      if (!await _cacheDir!.exists()) {
+        await _cacheDir!.create(recursive: true);
+      }
+    } catch (e) {
+      debugPrint('캐시 디렉토리 초기화 실패: $e');
+    }
+  }
+
+  // 썸네일 생성
+  Future<Uint8List?> _generateThumbnail(File imageFile) async {
+    try {
+      // 캐시에서 확인
+      final String cacheKey = imageFile.path;
+      if (_thumbnailCache.containsKey(cacheKey)) {
+        return _thumbnailCache[cacheKey];
+      }
+
+      // 파일 캐시에서 확인
+      final String fileName = path.basenameWithoutExtension(imageFile.path);
+      final File cacheFile = File(path.join(_cacheDir!.path, '$fileName.thumb'));
+      
+      if (await cacheFile.exists()) {
+        final Uint8List cachedBytes = await cacheFile.readAsBytes();
+        _thumbnailCache[cacheKey] = cachedBytes;
+        return cachedBytes;
+      }
+
+      // 썸네일 생성
+      final Uint8List imageBytes = await imageFile.readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(
+        imageBytes,
+        targetWidth: 300,
+        targetHeight: 300,
+      );
+      final ui.FrameInfo frameInfo = await codec.getNextFrame();
+      final ui.Image image = frameInfo.image;
+      
+      final ByteData? byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData != null) {
+        final Uint8List thumbnailBytes = byteData.buffer.asUint8List();
+        
+        // 메모리 캐시에 저장
+        _thumbnailCache[cacheKey] = thumbnailBytes;
+        
+        // 파일 캐시에 저장
+        try {
+          await cacheFile.writeAsBytes(thumbnailBytes);
+        } catch (e) {
+          debugPrint('썸네일 파일 캐시 저장 실패: $e');
+        }
+        
+        return thumbnailBytes;
+      }
+    } catch (e) {
+      debugPrint('썸네일 생성 실패: ${imageFile.path} - $e');
+    }
+    return null;
   }
 
   Future<void> _findDefaultAntCameraPath() async {
@@ -270,25 +354,25 @@ class PhotoProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> loadPhotos(PhotoFolder folder) async {
+  // 배치 로딩으로 사진 로드
+  Future<void> loadPhotos(PhotoFolder folder, {bool reset = true}) async {
+    if (reset) {
+      _currentBatch = 0;
+      _hasMorePhotos = true;
+      _photos.clear();
+    }
+
     // 빌드 중 호출되는 것을 방지하기 위해 한 틱 지연
     await Future.microtask(() {});
     
-    // 디렉토리 캐시 비우기 (새로고침을 위함)
-    clearCache();
-    
     // 로딩 시작
     _setLoading(true);
-    _photos = [];
-    
-    // 한 틱 더 지연하여 빌드 사이클 간 충돌 방지
-    await Future.microtask(() {});
     
     try {
       // 디렉토리에서 이미지 파일들 로드
       final Directory dir = Directory(folder.path);
       if (await dir.exists()) {
-        final List<FileSystemEntity> files = await dir
+        final List<FileSystemEntity> allFiles = await dir
             .list()
             .where((entity) => 
                 entity is File && 
@@ -296,9 +380,32 @@ class PhotoProvider extends ChangeNotifier {
             .toList();
         
         // 날짜 기준으로 정렬 (최신순)
-        files.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+        allFiles.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
         
-        _photos = files.map((e) => e as File).toList();
+        // 배치 로딩
+        final int startIndex = _currentBatch * _batchSize;
+        final int endIndex = (startIndex + _batchSize).clamp(0, allFiles.length);
+        
+        if (startIndex < allFiles.length) {
+          final List<File> batchFiles = allFiles
+              .sublist(startIndex, endIndex)
+              .map((e) => e as File)
+              .toList();
+          
+          if (reset) {
+            _photos = batchFiles;
+          } else {
+            _photos.addAll(batchFiles);
+          }
+          
+          // 백그라운드에서 썸네일 생성
+          _generateThumbnailsInBackground(batchFiles);
+          
+          _currentBatch++;
+          _hasMorePhotos = endIndex < allFiles.length;
+        } else {
+          _hasMorePhotos = false;
+        }
       }
     } catch (e) {
       _error = 'Error loading photos: $e';
@@ -307,6 +414,27 @@ class PhotoProvider extends ChangeNotifier {
       // 로딩 종료
       _setLoading(false);
     }
+  }
+
+  // 백그라운드에서 썸네일 생성
+  void _generateThumbnailsInBackground(List<File> files) {
+    for (final file in files) {
+      // 각 썸네일을 비동기로 생성
+      _generateThumbnail(file).then((thumbnail) {
+        if (thumbnail != null) {
+          // UI 업데이트는 필요시에만
+          notifyListeners();
+        }
+      }).catchError((e) {
+        debugPrint('백그라운드 썸네일 생성 실패: ${file.path} - $e');
+      });
+    }
+  }
+
+  // 더 많은 사진 로드
+  Future<void> loadMorePhotos(PhotoFolder folder) async {
+    if (!_hasMorePhotos || _isLoading) return;
+    await loadPhotos(folder, reset: false);
   }
 
   void selectPhoto(File file) {
@@ -509,6 +637,7 @@ class PhotoProvider extends ChangeNotifier {
     if (targetFolderPath.isEmpty) return false;
     
     bool success = true;
+    final MethodChannel platform = MethodChannel('com.ant_revolution.ant_gallary/file_operations');
     
     try {
       // 대상 폴더 확인
@@ -535,9 +664,24 @@ class PhotoProvider extends ChangeNotifier {
               count++;
             }
             
-            // 파일 복사 후 원본 삭제
+            // 파일 복사
             final File newFile = await file.copy(uniquePath);
-            await file.delete();
+            
+            // 원본 파일 삭제 - 플랫폼 채널을 통한 강력한 삭제 시도
+            try {
+              await platform.invokeMethod('deleteFile', {'filePath': photo.path});
+              debugPrint('플랫폼 채널을 통한 원본 파일 삭제 성공: ${photo.path}');
+            } catch (e) {
+              debugPrint('플랫폼 채널 삭제 실패, 일반 삭제 시도: $e');
+              // 플랫폼 채널 실패 시 일반 삭제 시도
+              try {
+                await file.delete();
+                debugPrint('일반 파일 삭제 성공: ${photo.path}');
+              } catch (e2) {
+                debugPrint('일반 파일 삭제도 실패: $e2');
+                success = false;
+              }
+            }
             
             // 선택 목록과 사진 목록에서 제거
             _selectedPhotos.remove(photo);
@@ -583,6 +727,57 @@ class PhotoProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('Error moving photos: $e');
       return false;
+    }
+  }
+
+  // 선택된 사진 공유
+  Future<bool> shareSelectedPhotos() async {
+    if (_selectedPhotos.isEmpty) return false;
+    
+    final MethodChannel platform = MethodChannel('com.ant_revolution.ant_gallary/file_operations');
+    
+    try {
+      // 선택된 사진들의 경로 목록 생성
+      final List<String> filePaths = _selectedPhotos.map((photo) => photo.path).toList();
+      
+      // 네이티브 공유 기능 호출
+      await platform.invokeMethod('shareFiles', {'filePaths': filePaths});
+      
+      // 선택 모드 종료
+      _isSelectionMode = false;
+      _selectedPhotos.clear();
+      
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('Error sharing photos: $e');
+      return false;
+    }
+  }
+
+  // 공개 썸네일 생성 메서드
+  Future<Uint8List?> generateThumbnail(File imageFile) async {
+    return await _generateThumbnail(imageFile);
+  }
+
+  // 사진 목록 새로고침
+  Future<void> refreshPhotos() async {
+    try {
+      // 썸네일 캐시 초기화
+      _thumbnailCache.clear();
+      
+      // 배치 로딩 상태 초기화
+      _currentBatch = 0;
+      _hasMorePhotos = true;
+      
+      // 폴더 목록 새로고침
+      await loadFolders();
+      
+      debugPrint('사진 목록 새로고침 완료');
+    } catch (e) {
+      debugPrint('사진 목록 새로고침 실패: $e');
+      _error = 'Error refreshing photos: $e';
+      notifyListeners();
     }
   }
 } 

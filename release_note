@@ -1,68 +1,85 @@
 <en-US>
 Simple and intuitive photo gallery app.
 Easy to browse and manage your photos with folders.
+Works even better with Ant-camera app. ( App link - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
 </en-US>
-<ko-KR>
-간단하고 직관적인 사진 갤러리 앱.
-폴더로 사진을 쉽게 탐색하고 관리할 수 있습니다.
-</ko-KR>
-<ja-JP>
-シンプルで直感的な写真ギャラリーアプリ。
-フォルダで写真を簡単に閲覧、管理できます。
-</ja-JP>
-<es-ES>
-Aplicación de galería de fotos simple e intuitiva.
-Fácil de navegar y gestionar tus fotos con carpetas.
-</es-ES>
-<zh-CN>
-简单直观的照片库应用。
-使用文件夹轻松浏览和管理您的照片。
-</zh-CN>
-<fr-FR>
-Application de galerie photo simple et intuitive.
-Facile à parcourir et à gérer vos photos avec des dossiers.
-</fr-FR>
-<de-DE>
-Einfache und intuitive Fotogalerie-App.
-Durchsuchen und Verwalten Ihrer Fotos mit Ordnern leicht gemacht.
-</de-DE>
-<it-IT>
-App galleria fotografica semplice e intuitiva.
-Facile da sfogliare e gestire le tue foto con cartelle.
-</it-IT>
-<pt-PT>
-Aplicativo de galeria de fotos simples e intuitivo.
-Fácil de navegar e gerenciar suas fotos com pastas.
-</pt-PT>
-<ru-RU>
-Простое и интуитивно понятное приложение фотогалереи.
-Легко просматривайте и управляйте своими фотографиями с помощью папок.
-</ru-RU>
-<id>
-Aplikasi galeri foto yang sederhana dan intuitif.
-Jelajahi dan kelola foto Anda dengan folder dengan mudah.
-</id>
-<th>
-แอปแกลเลอรีรูปภาพที่เรียบง่ายและใช้งานง่าย
-เรียกดูและจัดการรูปภาพของคุณด้วยโฟลเดอร์ได้อย่างง่ายดาย
-</th>
-<vi>
-Ứng dụng thư viện ảnh đơn giản và trực quan.
-Dễ dàng duyệt và quản lý ảnh của bạn bằng thư mục.
-</vi>
-<tr-TR>
-Basit ve sezgisel fotoğraf galerisi uygulaması.
-Klasörlerle fotoğraflarınıza göz atmak ve yönetmek kolay.
-</tr-TR>
 <ar>
 تطبيق معرض صور بسيط وبديهي.
 سهولة تصفح وإدارة صورك باستخدام المجلدات.
+يعمل بشكل أفضل مع تطبيق كاميرا النمل. ( رابط التطبيق - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
 </ar>
+<de-DE>
+Einfache und intuitive Fotogalerie-App.
+Durchsuchen und Verwalten Ihrer Fotos mit Ordnern leicht gemacht.
+Funktioniert noch besser mit der Ameisenkamera. ( App-Link - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</de-DE>
+<es-419>
+Aplicación de galería de fotos simple e intuitiva.
+Fácil de navegar y gestionar tus fotos con carpetas.
+Funciona aún mejor con la aplicación Cámara Ant. ( Enlace de la aplicación - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</es-419>
+<es-ES>
+Aplicación de galería de fotos simple e intuitiva.
+Fácil de navegar y gestionar tus fotos con carpetas.
+Funciona aún mejor con la aplicación Cámara Ant. ( Enlace de la aplicación - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</es-ES>
+<fr-FR>
+Application de galerie photo simple et intuitive.
+Facile à parcourir et à gérer vos photos avec des dossiers.
+Fonctionne encore mieux avec l'application Ant-camera. ( Lien de l'application - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</fr-FR>
+<hi-IN>
+सरल और सहज फोटो गैलरी ऐप।
+फोल्डर के साथ अपनी तस्वीरों को आसानी से ब्राउ़ करें और प्रबंधित करें।
+चींटी कैमरा ऐप के साथ उपयोग करने पर और भी बेहतर काम करता है। ( ऐप लिंक - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</hi-IN>
+<id>
+Aplikasi galeri foto yang sederhana dan intuitif.
+Jelajahi dan kelola foto Anda dengan folder dengan mudah.
+Bekerja lebih baik dengan aplikasi Kamera Semut. ( Tautan aplikasi - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</id>
+<it-IT>
+App galleria fotografica semplice e intuitiva.
+Facile da sfogliare e gestire le tue foto con cartelle.
+Funziona ancora meglio con l'app Ant-camera. ( Link dell'app - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</it-IT>
+<ja-JP>
+シンプルで直感的な写真ギャラリーアプリ。
+フォルダで写真を簡単に閲覧、管理できます。
+アリカメラアプリと一緒に使うとより良いです。 ( アプリリンク - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</ja-JP>
+<ko-KR>
+간단하고 직관적인 사진 갤러리 앱.
+폴더로 사진을 쉽게 탐색하고 관리할 수 있습니다.
+앤트 카메라 앱과 함께 사용하면 더 좋습니다. ( 앱 링크 - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</ko-KR>
 <pl-PL>
 Prosta i intuicyjna aplikacja galerii zdjęć.
 Łatwe przeglądanie i zarządzanie zdjęciami za pomocą folderów.
+Działa jeszcze lepiej z aplikacją Kamera Ant. ( Link do aplikacji - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
 </pl-PL>
-<nl-NL>
-Eenvoudige en intuïtieve fotogalerie-app.
-Gemakkelijk door je foto's bladeren en ze beheren met mappen.
-</nl-NL>
+<pt-BR>
+Aplicativo de galeria de fotos simples e intuitivo.
+Fácil de navegar e gerenciar suas fotos com pastas.
+Funciona ainda melhor com o aplicativo Ant-camera. ( Link do aplicativo - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</pt-BR>
+<th>
+แอปแกลเลอรีรูปภาพที่เรียบง่ายและใช้งานง่าย
+เรียกดูและจัดการรูปภาพของคุณด้วยโฟลเดอร์ได้อย่างง่ายดาย
+ใช้งานได้ดีขึ้นเมื่อใช้ร่วมกับแอป กล้องแอนท์ ( ลิงก์แอป - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</th>
+<tr-TR>
+Basit ve sezgisel fotoğraf galerisi uygulaması.
+Klasörlerle fotoğraflarınıza göz atmak ve yönetmek kolay.
+Karınca Kamera uygulamasıyla birlikte kullanıldığında daha iyi çalışır. ( Uygulama bağlantısı - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</tr-TR>
+<vi>
+Ứng dụng thư viện ảnh đơn giản và trực quan.
+Dễ dàng duyệt và quản lý ảnh của bạn bằng thư mục.
+Hoạt động tốt hơn khi sử dụng cùng với ứng dụng Ant-camera. ( Liên kết ứng dụng - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</vi>
+<zh-CN>
+简单直观的照片库应用。
+使用文件夹轻松浏览和管理您的照片。
+与蚂蚁相机应用一起使用效果更佳。 ( 应用链接 - https://play.google.com/store/apps/details?id=com.ant_revolution.ant_camera )
+</zh-CN>

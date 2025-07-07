@@ -25,6 +25,7 @@
     <string name="select_folder">اختر مجلد</string>
     <string name="delete">حذف</string>
     <string name="move">نقل</string>
+    <string name="share">مشاركة</string>
     <string name="selected_items">تم اختيار %1$d</string>
     <string name="delete_confirm">حذف %1$d عنصر؟</string>
     <string name="delete_success">تم حذف العناصر</string>

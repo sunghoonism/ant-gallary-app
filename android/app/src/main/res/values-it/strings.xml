@@ -25,6 +25,7 @@
     <string name="select_folder">Seleziona Cartella</string>
     <string name="delete">Elimina</string>
     <string name="move">Sposta</string>
+    <string name="share">Condividi</string>
     <string name="selected_items">%1$d selezionati</string>
     <string name="delete_confirm">Eliminare %1$d elementi?</string>
     <string name="delete_success">Elementi eliminati</string>

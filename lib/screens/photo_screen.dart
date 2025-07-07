@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -19,9 +20,14 @@ class PhotoScreen extends StatefulWidget {
 }
 
 class _PhotoScreenState extends State<PhotoScreen> {
+  late ScrollController _scrollController;
+
   @override
   void initState() {
     super.initState();
+    _scrollController = ScrollController();
+    _scrollController.addListener(_onScroll);
+    
     // 빌드 사이클 이후에 사진 로드
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadPhotos();
@@ -33,15 +39,21 @@ class _PhotoScreenState extends State<PhotoScreen> {
 
   Future<void> _loadPhotos() async {
     try {
+      debugPrint('_loadPhotos 시작: ${widget.folder.name}');
       final provider = Provider.of<PhotoProvider>(context, listen: false);
       
-      // 이미지 리스트를 다시 불러옴
-      await provider.loadPhotos(widget.folder);
+      // 현재 폴더의 사진을 다시 로드
+      await provider.loadPhotos(widget.folder, reset: true);
+      
+      debugPrint('loadPhotos 완료, 사진 개수: ${provider.photos.length}');
       
       // 충분한 새로고침 시간 확보 (최소 0.5초)
       await Future.delayed(const Duration(milliseconds: 500));
+      
+      debugPrint('사진 목록 새로고침 완료: ${widget.folder.name}');
     } catch (e) {
       debugPrint('Photo loading error: $e');
+      rethrow;
     }
   }
 
@@ -66,8 +78,26 @@ class _PhotoScreenState extends State<PhotoScreen> {
   
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _permissionSubscription?.cancel();
     super.dispose();
+  }
+
+  // 스크롤 이벤트 처리
+  void _onScroll() {
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 200) {
+      // 스크롤이 끝에 가까워지면 더 많은 사진 로드
+      _loadMorePhotos();
+    }
+  }
+
+  // 더 많은 사진 로드
+  Future<void> _loadMorePhotos() async {
+    final provider = Provider.of<PhotoProvider>(context, listen: false);
+    if (provider.hasMorePhotos && !provider.isLoading) {
+      await provider.loadMorePhotos(widget.folder);
+    }
   }
 
   // 폴더 선택 다이얼로그 표시
@@ -166,17 +196,30 @@ class _PhotoScreenState extends State<PhotoScreen> {
     }
   }
 
+  // 선택된 사진 공유 처리
+  Future<void> _shareSelectedPhotos() async {
+    final provider = Provider.of<PhotoProvider>(context, listen: false);
+    
+    final bool result = await provider.shareSelectedPhotos();
+    if (mounted && !result) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('공유 중 오류가 발생했습니다.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<PhotoProvider>(
       builder: (ctx, provider, child) {
-        return WillPopScope(
-          onWillPop: () async {
-            if (provider.isSelectionMode) {
+        return PopScope(
+          canPop: !provider.isSelectionMode,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop && provider.isSelectionMode) {
               provider.cancelSelectionMode();
-              return false; // 뒤로가기 이벤트 소비
             }
-            return true; // 일반 뒤로가기 허용
           },
           child: Scaffold(
             appBar: _buildAppBar(provider),
@@ -205,11 +248,14 @@ class _PhotoScreenState extends State<PhotoScreen> {
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert),
+            color: Colors.grey[800],
             onSelected: (value) {
               if (value == 'delete') {
                 _confirmDeletePhotos();
               } else if (value == 'move') {
                 _moveSelectedPhotos();
+              } else if (value == 'share') {
+                _shareSelectedPhotos();
               }
             },
             itemBuilder: (context) => [
@@ -217,9 +263,9 @@ class _PhotoScreenState extends State<PhotoScreen> {
                 value: 'delete',
                 child: Row(
                   children: [
-                    const Icon(Icons.delete, color: Colors.red),
+                    const Icon(Icons.delete, color: Colors.redAccent),
                     const SizedBox(width: 8),
-                    Text(AppStrings.get('delete')),
+                    Text(AppStrings.get('delete'), style: TextStyle(color: Colors.white)),
                   ],
                 ),
               ),
@@ -227,9 +273,19 @@ class _PhotoScreenState extends State<PhotoScreen> {
                 value: 'move',
                 child: Row(
                   children: [
-                    const Icon(Icons.drive_file_move),
+                    const Icon(Icons.drive_file_move, color: Colors.blueAccent),
                     const SizedBox(width: 8),
-                    Text(AppStrings.get('move')),
+                    Text(AppStrings.get('move'), style: TextStyle(color: Colors.white)),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'share',
+                child: Row(
+                  children: [
+                    const Icon(Icons.share, color: Colors.greenAccent),
+                    const SizedBox(width: 8),
+                    Text(AppStrings.get('share'), style: TextStyle(color: Colors.white)),
                   ],
                 ),
               ),
@@ -251,19 +307,30 @@ class _PhotoScreenState extends State<PhotoScreen> {
     }
 
     if (provider.error.isNotEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      return RefreshIndicator(
+        onRefresh: _loadPhotos,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           children: [
-            Text(
-              provider.error,
-              style: const TextStyle(color: Colors.red),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton(
-              onPressed: () => _loadPhotos(),
-              child: Text(AppStrings.tryAgain),
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 100),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      provider.error,
+                      style: const TextStyle(color: Colors.red),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: () => _loadPhotos(),
+                      child: Text(AppStrings.tryAgain),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
@@ -274,6 +341,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
       return RefreshIndicator(
         onRefresh: _loadPhotos,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           children: [
             Center(
               child: Padding(
@@ -290,11 +358,22 @@ class _PhotoScreenState extends State<PhotoScreen> {
     final photosByDate = _groupPhotosByDate(provider.photos);
     final dates = photosByDate.keys.toList()..sort((a, b) => b.compareTo(a));
 
-    // 선택 모드일 때는 당겨서 새로고침 비활성화
-    if (provider.isSelectionMode) {
-      return ListView.builder(
-        itemCount: dates.length,
+    // 모든 상황에서 RefreshIndicator 적용
+    return RefreshIndicator(
+      onRefresh: _loadPhotos,
+      child: ListView.builder(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: dates.length + (provider.hasMorePhotos ? 1 : 0),
         itemBuilder: (context, index) {
+          if (index >= dates.length) {
+            // 로딩 인디케이터
+            return const Padding(
+              padding: EdgeInsets.all(16.0),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          
           final date = dates[index];
           final photos = photosByDate[date]!;
           return Column(
@@ -327,49 +406,8 @@ class _PhotoScreenState extends State<PhotoScreen> {
             ],
           );
         },
-      );
-    } else {
-      // 선택 모드가 아닐 때는 당겨서 새로고침 활성화
-      return RefreshIndicator(
-        onRefresh: _loadPhotos,
-        child: ListView.builder(
-          itemCount: dates.length,
-          itemBuilder: (context, index) {
-            final date = dates[index];
-            final photos = photosByDate[date]!;
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(
-                    left: 16, right: 16, top: 16, bottom: 8
-                  ),
-                  child: Text(
-                    _formatDate(date),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 18,
-                    ),
-                  ),
-                ),
-                MasonryGridView.count(
-                  crossAxisCount: 3,
-                  mainAxisSpacing: 4,
-                  crossAxisSpacing: 4,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: photos.length,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  itemBuilder: (context, index) {
-                    return _buildPhotoItem(photos[index], provider);
-                  },
-                ),
-              ],
-            );
-          },
-        ),
-      );
-    }
+      ),
+    );
   }
 
   // 날짜별로 사진 그룹화
@@ -422,7 +460,17 @@ class _PhotoScreenState extends State<PhotoScreen> {
             MaterialPageRoute(
               builder: (context) => PhotoDetailScreen(file: file),
             ),
-          );
+          ).then((hasChanges) async {
+            debugPrint('PhotoDetailScreen에서 돌아옴: hasChanges = $hasChanges');
+            // 편집 변경사항과 상관없이 항상 새로고침
+            debugPrint('사진 상세보기에서 돌아옴, 새로고침 실행');
+            try {
+              await _loadPhotos();
+              debugPrint('새로고침 완료');
+            } catch (e) {
+              debugPrint('새로고침 실패: $e');
+            }
+          });
         }
       },
       onLongPress: () {
@@ -442,21 +490,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
                     ? Border.all(color: Colors.blue, width: 3)
                     : null,
               ),
-              child: Image.file(
-                file,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) {
-                  return Container(
-                    color: Colors.grey[300],
-                    child: const Center(
-                      child: Icon(
-                        Icons.broken_image,
-                        color: Colors.white,
-                      ),
-                    ),
-                  );
-                },
-              ),
+              child: _buildOptimizedImage(file, provider),
             ),
           ),
           if (isSelected)
@@ -479,5 +513,68 @@ class _PhotoScreenState extends State<PhotoScreen> {
         ],
       ),
     );
+  }
+
+  // 최적화된 이미지 위젯
+  Widget _buildOptimizedImage(File file, PhotoProvider provider) {
+    final Uint8List? thumbnail = provider.getThumbnail(file.path);
+    
+    if (thumbnail != null) {
+      // 캐시된 썸네일 사용
+      return Image.memory(
+        thumbnail,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+      );
+    } else {
+      // 썸네일이 없으면 로딩 표시 후 원본 이미지 로드
+      return FutureBuilder<Uint8List?>(
+        future: provider.getThumbnail(file.path) != null 
+            ? Future.value(provider.getThumbnail(file.path))
+            : _loadThumbnailAsync(file, provider),
+        builder: (context, snapshot) {
+          if (snapshot.hasData && snapshot.data != null) {
+            return Image.memory(
+              snapshot.data!,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+            );
+          } else if (snapshot.hasError) {
+            return Container(
+              color: Colors.grey[300],
+              child: const Center(
+                child: Icon(
+                  Icons.broken_image,
+                  color: Colors.white,
+                ),
+              ),
+            );
+          } else {
+            // 로딩 중이거나 썸네일이 없는 경우 플레이스홀더
+            return Container(
+              height: 120,
+              color: Colors.grey[200],
+              child: const Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            );
+          }
+        },
+      );
+    }
+  }
+
+  // 비동기로 썸네일 로드
+  Future<Uint8List?> _loadThumbnailAsync(File file, PhotoProvider provider) async {
+    try {
+      return await provider.generateThumbnail(file);
+    } catch (e) {
+      debugPrint('썸네일 로드 실패: $e');
+      return null;
+    }
   }
 } 

@@ -25,6 +25,7 @@
     <string name="select_folder">Select Folder</string>
     <string name="delete">Delete</string>
     <string name="move">Move</string>
+    <string name="share">Share</string>
     <string name="selected_items">%1$d selected</string>
     <string name="delete_confirm">Delete %1$d items?</string>
     <string name="delete_success">Items deleted</string>

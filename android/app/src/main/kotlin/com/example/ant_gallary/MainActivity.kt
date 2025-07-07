@@ -182,6 +182,19 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENTS", "File paths are required", null)
                     }
                 }
+                "shareFiles" -> {
+                    val filePaths = call.argument<List<String>>("filePaths")
+                    if (filePaths != null && filePaths.isNotEmpty()) {
+                        try {
+                            shareFiles(filePaths, result)
+                        } catch (e: Exception) {
+                            Log.e("MainActivity", "Error sharing files: ${e.message}")
+                            result.error("SHARE_ERROR", "Error sharing files: ${e.message}", null)
+                        }
+                    } else {
+                        result.error("INVALID_ARGUMENTS", "File paths are required", null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -418,6 +431,76 @@ class MainActivity : FlutterActivity() {
                 it.success(true)
                 lastDeleteCallback = null
             }
+        }
+    }
+
+    // 파일 공유 기능
+    private fun shareFiles(filePaths: List<String>, result: MethodChannel.Result) {
+        try {
+            Log.d("MainActivity", "Sharing ${filePaths.size} files")
+            
+            val uris = mutableListOf<Uri>()
+            
+            // 파일 경로들을 URI로 변환
+            for (filePath in filePaths) {
+                val file = File(filePath)
+                if (file.exists()) {
+                    try {
+                        // MediaStore URI 우선 시도
+                        val mediaStoreUri = getMediaStoreUriFromPath(file.absolutePath, context.contentResolver)
+                        if (mediaStoreUri != null) {
+                            uris.add(mediaStoreUri)
+                            Log.d("MainActivity", "Added MediaStore URI: $mediaStoreUri")
+                        } else {
+                            // FileProvider URI 사용
+                            val fileProviderUri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                            uris.add(fileProviderUri)
+                            Log.d("MainActivity", "Added FileProvider URI: $fileProviderUri")
+                        }
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error creating URI for file $filePath: ${e.message}")
+                    }
+                } else {
+                    Log.w("MainActivity", "File does not exist: $filePath")
+                }
+            }
+            
+            if (uris.isEmpty()) {
+                Log.e("MainActivity", "No valid files to share")
+                result.error("NO_FILES", "No valid files to share", null)
+                return
+            }
+            
+            // 공유 Intent 생성
+            val shareIntent = if (uris.size == 1) {
+                // 단일 파일 공유
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                // 다중 파일 공유
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "image/*"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            
+            // 공유 대화상자 표시
+            val chooser = Intent.createChooser(shareIntent, "이미지 공유")
+            activity?.startActivity(chooser)
+            
+            Log.d("MainActivity", "Successfully started share intent")
+            result.success(true)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error in shareFiles: ${e.message}")
+            result.error("SHARE_ERROR", "Error sharing files: ${e.message}", null)
         }
     }
 }

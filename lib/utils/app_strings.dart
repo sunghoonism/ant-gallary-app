@@ -32,6 +32,7 @@ class AppStrings {
     'select_folder': 'Select Folder',
     'delete': 'Delete',
     'move': 'Move',
+    'share': 'Share',
     'selected_items': '%d selected',
     'delete_confirm': 'Delete %d items?',
     'delete_success': 'Items deleted',

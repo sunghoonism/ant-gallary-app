@@ -25,6 +25,7 @@
     <string name="select_folder">Wybierz folder</string>
     <string name="delete">Usuń</string>
     <string name="move">Przenieś</string>
+    <string name="share">Udostępnij</string>
     <string name="selected_items">Zaznaczono %1$d</string>
     <string name="delete_confirm">Usunąć %1$d elementów?</string>
     <string name="delete_success">Elementy usunięte</string>
