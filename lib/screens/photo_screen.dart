@@ -366,7 +366,7 @@ class _PhotoScreenState extends State<PhotoScreen> {
     }
 
     // 날짜별로 사진 그룹화
-    final photosByDate = _groupPhotosByDate(provider.photos);
+    final photosByDate = _groupPhotosByDate(provider, provider.photos);
     final dates = photosByDate.keys.toList()..sort((a, b) => b.compareTo(a));
 
     // 모든 상황에서 RefreshIndicator 적용
@@ -422,24 +422,22 @@ class _PhotoScreenState extends State<PhotoScreen> {
   }
 
   // 날짜별로 사진 그룹화
-  Map<DateTime, List<File>> _groupPhotosByDate(List<File> photos) {
+  //
+  // 기준은 파일 수정일이 아니라 provider가 미리 캐시해 둔 생성일(촬영일)이다.
+  // 수정일은 복사/이동만 해도 바뀌어서 실제 촬영한 날과 어긋난다.
+  Map<DateTime, List<File>> _groupPhotosByDate(
+      PhotoProvider provider, List<File> photos) {
     final Map<DateTime, List<File>> photosByDate = {};
-    
+
     for (final photo in photos) {
+      final created = provider.photoDate(photo);
+
       // 날짜만 추출 (시간 제외)
-      final date = DateTime(
-        photo.lastModifiedSync().year,
-        photo.lastModifiedSync().month,
-        photo.lastModifiedSync().day,
-      );
-      
-      if (!photosByDate.containsKey(date)) {
-        photosByDate[date] = [];
-      }
-      
-      photosByDate[date]!.add(photo);
+      final date = DateTime(created.year, created.month, created.day);
+
+      photosByDate.putIfAbsent(date, () => []).add(photo);
     }
-    
+
     return photosByDate;
   }
 

@@ -117,6 +117,17 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENTS", "File paths are required", null)
                     }
                 }
+                "getPhotoDates" -> {
+                    val folderPath = call.argument<String>("folderPath")
+                    if (folderPath != null) {
+                        Thread {
+                            val dates = queryPhotoDates(folderPath)
+                            runOnUiThread { result.success(dates) }
+                        }.start()
+                    } else {
+                        result.error("INVALID_ARGUMENTS", "Folder path is required", null)
+                    }
+                }
                 "scanFiles" -> {
                     val filePaths = call.argument<List<String>>("filePaths")
                     if (filePaths != null) {
@@ -383,6 +394,54 @@ class MainActivity : FlutterActivity() {
 
     private fun getMediaStoreUriFromPath(filePath: String, contentResolver: ContentResolver): Uri? =
         findMediaUri(File(filePath), contentResolver)
+
+    // 폴더 안 사진들의 생성일(촬영일)을 MediaStore에서 한 번에 조회한다.
+    //
+    // 파일 시스템의 수정일(lastModified)은 복사/이동만 해도 바뀌기 때문에
+    // 날짜별 묶음의 기준으로는 맞지 않다. DATE_TAKEN(EXIF 촬영 시각)을 우선 쓰고,
+    // 없으면 DATE_ADDED(기기에 추가된 시각)를 쓴다.
+    // 반환값은 "파일 경로 -> epoch 밀리초".
+    private fun queryPhotoDates(folderPath: String): Map<String, Long> {
+        val dates = HashMap<String, Long>()
+        try {
+            val normalized = folderPath.trimEnd('/')
+            val projection = arrayOf(
+                MediaStore.Images.Media.DATA,
+                MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.Images.Media.DATE_ADDED
+            )
+
+            // LIKE는 하위 폴더와 '_' 와일드카드까지 걸리므로 부모 경로를 다시 확인한다
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Images.Media.DATA} LIKE ?",
+                arrayOf("$normalized/%"),
+                null
+            )?.use { cursor ->
+                val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATA)
+                val takenColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+                val addedColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+
+                while (cursor.moveToNext()) {
+                    val filePath = cursor.getString(dataColumn) ?: continue
+                    if (File(filePath).parent != normalized) continue
+
+                    val taken = if (cursor.isNull(takenColumn)) 0L else cursor.getLong(takenColumn)
+                    // DATE_TAKEN은 밀리초, DATE_ADDED는 초 단위다
+                    val date = if (taken > 0L) taken else cursor.getLong(addedColumn) * 1000L
+                    if (date > 0L) {
+                        dates[filePath] = date
+                    }
+                }
+            }
+
+            Log.d("MainActivity", "Resolved ${dates.size} photo dates in $normalized")
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error querying photo dates for $folderPath: ${e.message}")
+        }
+        return dates
+    }
 
     // 파일을 MediaStore에 색인한다(최대 3초 대기). 백그라운드 스레드에서만 호출할 것.
     private fun scanFileBlocking(filePath: String) {

@@ -30,9 +30,21 @@ class PhotoProvider extends ChangeNotifier {
   Directory? _cacheDir;
 
   // 배치 로딩 관련
-  static const int _batchSize = 20;
+  // 폴더 전체 목록은 _allPhotos에 생성일 순으로 한 번만 정렬해 두고,
+  // 화면에는 _photos에 담긴 분만 그린다. 스크롤할 때마다 이 목록을
+  // 잘라 이어붙이므로 디렉토리를 다시 훑거나 재정렬하지 않는다.
+  static const int _batchSize = 60;
   int _currentBatch = 0;
   bool _hasMorePhotos = true;
+  List<File> _allPhotos = [];
+  String? _loadedFolderPath;
+
+  // 사진별 생성일(촬영일) 캐시.
+  // 빌드 중에 파일 I/O를 하지 않도록 로딩 시점에 미리 채워 둔다.
+  final Map<String, DateTime> _photoDates = {};
+
+  // 지원하는 이미지 확장자
+  static const List<String> _imageExtensions = ['.jpg', '.jpeg', '.png'];
 
   List<PhotoFolder> get folders => _folders;
   List<File> get photos => _photos;
@@ -51,6 +63,10 @@ class PhotoProvider extends ChangeNotifier {
 
   // 썸네일 캐시 getter
   Uint8List? getThumbnail(String filePath) => _thumbnailCache[filePath];
+
+  // 사진의 생성일(촬영일). 미리 캐시해 둔 값이므로 빌드 중에 불러도 안전하다.
+  DateTime photoDate(File photo) =>
+      _photoDates[photo.path] ?? DateTime.fromMillisecondsSinceEpoch(0);
 
   // 권한 이벤트 스트림
   static const EventChannel _permissionEventChannel =
@@ -317,18 +333,27 @@ class PhotoProvider extends ChangeNotifier {
     }
     
     if (files.isNotEmpty) {
-      // 날짜순으로 정렬
-      files.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
-      
-      // 최신 파일을 썸네일로 사용
-      final File thumbnailFile = files.first as File;
-      
+      // 썸네일로 쓸 최신 파일 하나만 찾으면 된다.
+      // 전체 정렬을 하면 비교함수가 호출될 때마다 statSync()가 거듭 불려
+      // 사진이 많은 폴더에서 시작이 느려진다. 한 번만 훑어서 최대값을 고른다.
+      File thumbnailFile = files.first as File;
+      DateTime latest = thumbnailFile.statSync().modified;
+
+      for (final entity in files.skip(1)) {
+        final File file = entity as File;
+        final DateTime modified = file.statSync().modified;
+        if (modified.isAfter(latest)) {
+          latest = modified;
+          thumbnailFile = file;
+        }
+      }
+
       return PhotoFolder(
         id: dirId,
         name: dirName,
         path: dir.path,
         thumbnailFile: thumbnailFile,
-        lastModified: thumbnailFile.statSync().modified,
+        lastModified: latest,
         photos: files.map((e) => e as File).toList(),
       );
     } else {
@@ -340,58 +365,48 @@ class PhotoProvider extends ChangeNotifier {
     }
   }
 
-  // 배치 로딩으로 사진 로드
+  // 폴더의 사진 로드
+  //
+  // reset=true면 폴더 전체 목록을 한 번 읽어 생성일 최신순으로 정렬해 두고
+  // 첫 배치만 화면에 올린다. 이후 스크롤에 따른 추가 로딩은 정렬된 목록을
+  // 잘라 쓰기만 하므로 디렉토리 재조회도, 재정렬도 없다.
   Future<void> loadPhotos(PhotoFolder folder, {bool reset = true}) async {
-    if (reset) {
-      _currentBatch = 0;
-      _hasMorePhotos = true;
-      _photos.clear();
+    // 다른 폴더의 목록이 남아 있으면 이어붙일 수 없으므로 다시 읽는다
+    if (!reset && _loadedFolderPath == folder.path) {
+      _appendNextBatch();
+      return;
     }
+
+    _currentBatch = 0;
+    _hasMorePhotos = true;
+    _photos = [];
+    _allPhotos = [];
+    _loadedFolderPath = folder.path;
 
     // 빌드 중 호출되는 것을 방지하기 위해 한 틱 지연
     await Future.microtask(() {});
-    
+
     // 로딩 시작
     _setLoading(true);
-    
+
     try {
-      // 디렉토리에서 이미지 파일들 로드
       final Directory dir = Directory(folder.path);
       if (await dir.exists()) {
-        final List<FileSystemEntity> allFiles = await dir
+        final List<File> files = await dir
             .list()
-            .where((entity) => 
-                entity is File && 
-                ['.jpg', '.jpeg', '.png'].contains(path.extension(entity.path).toLowerCase()))
+            .where((entity) =>
+                entity is File &&
+                _imageExtensions.contains(
+                    path.extension(entity.path).toLowerCase()))
+            .cast<File>()
             .toList();
-        
-        // 날짜 기준으로 정렬 (최신순)
-        allFiles.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
-        
-        // 배치 로딩
-        final int startIndex = _currentBatch * _batchSize;
-        final int endIndex = (startIndex + _batchSize).clamp(0, allFiles.length);
-        
-        if (startIndex < allFiles.length) {
-          final List<File> batchFiles = allFiles
-              .sublist(startIndex, endIndex)
-              .map((e) => e as File)
-              .toList();
-          
-          if (reset) {
-            _photos = batchFiles;
-          } else {
-            _photos.addAll(batchFiles);
-          }
-          
-          // 백그라운드에서 썸네일 생성
-          _generateThumbnailsInBackground(batchFiles);
-          
-          _currentBatch++;
-          _hasMorePhotos = endIndex < allFiles.length;
-        } else {
-          _hasMorePhotos = false;
-        }
+
+        // 생성일을 먼저 채워 두고 그 기준으로 정렬한다
+        await _loadPhotoDates(folder.path, files);
+        files.sort((a, b) => photoDate(b).compareTo(photoDate(a)));
+
+        _allPhotos = files;
+        _hasMorePhotos = _allPhotos.isNotEmpty;
       }
     } catch (e) {
       _error = 'Error loading photos: $e';
@@ -399,6 +414,64 @@ class PhotoProvider extends ChangeNotifier {
     } finally {
       // 로딩 종료
       _setLoading(false);
+    }
+
+    // 최근 사진부터 첫 배치만 화면에 올린다
+    _appendNextBatch();
+  }
+
+  // 정렬해 둔 전체 목록에서 다음 배치를 화면 목록에 이어붙인다 (파일 시스템 접근 없음)
+  void _appendNextBatch() {
+    final int startIndex = _currentBatch * _batchSize;
+    if (startIndex >= _allPhotos.length) {
+      _hasMorePhotos = false;
+      notifyListeners();
+      return;
+    }
+
+    final int endIndex = (startIndex + _batchSize).clamp(0, _allPhotos.length);
+    final List<File> batchFiles = _allPhotos.sublist(startIndex, endIndex);
+
+    _photos.addAll(batchFiles);
+    _currentBatch++;
+    _hasMorePhotos = endIndex < _allPhotos.length;
+
+    // 백그라운드에서 썸네일 생성
+    _generateThumbnailsInBackground(batchFiles);
+
+    notifyListeners();
+  }
+
+  // 폴더 안 사진들의 생성일(촬영일)을 채운다.
+  //
+  // MediaStore의 DATE_TAKEN/DATE_ADDED를 한 번의 네이티브 호출로 받아오고,
+  // 색인되지 않아 빠진 파일만 파일 수정일로 메운다.
+  Future<void> _loadPhotoDates(String folderPath, List<File> files) async {
+    try {
+      final dynamic raw = await _fileOpsChannel.invokeMethod(
+        'getPhotoDates',
+        {'folderPath': folderPath},
+      );
+      if (raw is Map) {
+        raw.forEach((key, value) {
+          if (value is int && value > 0) {
+            _photoDates[key.toString()] =
+                DateTime.fromMillisecondsSinceEpoch(value);
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('생성일 조회 실패: $e');
+    }
+
+    // MediaStore에 없는 파일은 수정일로 대체한다
+    for (final file in files) {
+      if (_photoDates.containsKey(file.path)) continue;
+      try {
+        _photoDates[file.path] = await file.lastModified();
+      } catch (e) {
+        _photoDates[file.path] = DateTime.fromMillisecondsSinceEpoch(0);
+      }
     }
   }
 
@@ -588,7 +661,9 @@ class PhotoProvider extends ChangeNotifier {
   void _removePhotoFromState(String photoPath) {
     _selectedPhotos.removeWhere((p) => p.path == photoPath);
     _photos.removeWhere((p) => p.path == photoPath);
+    _allPhotos.removeWhere((p) => p.path == photoPath);
     _thumbnailCache.remove(photoPath);
+    _photoDates.remove(photoPath);
 
     for (int i = 0; i < _folders.length; i++) {
       final folder = _folders[i];
@@ -771,6 +846,9 @@ class PhotoProvider extends ChangeNotifier {
       // 배치 로딩 상태 초기화
       _currentBatch = 0;
       _hasMorePhotos = true;
+      _allPhotos = [];
+      _loadedFolderPath = null;
+      _photoDates.clear();
       
       // 폴더 목록 새로고침
       await loadFolders();
