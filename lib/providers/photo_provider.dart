@@ -78,34 +78,20 @@ class PhotoProvider extends ChangeNotifier {
       await _initCacheDirectory();
       
       // 권한 요청
-      bool permissionGranted = false;
-      
-      // 권한 요청 - 이미지 읽기 권한 요청
-      final storageStatus = await Permission.storage.request();
-      final photosStatus = await Permission.photos.request();
-      
-      // Android 13+ (API 33+)에서는 미디어 이미지 권한 필요
-      if (Platform.isAndroid) {
-        try {
-          if (await Permission.mediaLibrary.request().isGranted) {
-            debugPrint('미디어 라이브러리 권한 획득');
-          }
-          
-          // READ_MEDIA_IMAGES 권한 요청
-          final mediaImagesStatus = await Permission.manageExternalStorage.request();
-          if (mediaImagesStatus.isGranted) {
-            debugPrint('미디어 이미지 관리 권한 획득');
-            permissionGranted = true;
-          }
-        } catch (e) {
-          debugPrint('권한 요청 오류: $e');
-        }
+      // Android 13+(API 33)은 READ_MEDIA_IMAGES, 그 이하는 READ_EXTERNAL_STORAGE를
+      // 사용한다. permission_handler가 각각 Permission.photos / Permission.storage로
+      // 매핑한다.
+      //
+      // 예전에 함께 요청하던 MANAGE_EXTERNAL_STORAGE(전체 파일 접근)는
+      // 매니페스트에 선언도 없어 항상 거부됐고, 사진 조회와 삭제는
+      // MediaStore로 처리하므로 필요하지 않아 제거했다.
+      PermissionStatus mediaStatus = await Permission.photos.request();
+      if (!mediaStatus.isGranted) {
+        mediaStatus = await Permission.storage.request();
       }
-      
-      permissionGranted = permissionGranted || storageStatus.isGranted || photosStatus.isGranted;
-      
+
       // 권한 없음
-      if (!permissionGranted) {
+      if (!mediaStatus.isGranted) {
         _error = 'Gallery access permission denied.';
         notifyListeners();
         return;
@@ -566,163 +552,179 @@ class PhotoProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 선택된 사진 삭제
-  Future<bool> deleteSelectedPhotos() async {
-    if (_selectedPhotos.isEmpty) return false;
-    
-    final MethodChannel platform = MethodChannel('com.ant_revolution.ant_gallary/file_operations');
-    
-    for (final photo in _selectedPhotos.toList()) {
-      try {
-        final file = File(photo.path);
-        if (await file.exists()) {
-          // 먼저 플랫폼 채널을 통한 삭제 시도 (Android 10+ 최적화)
-          try {
-            await platform.invokeMethod('deleteFile', {'filePath': photo.path});
-          } catch (e) {
-            debugPrint('플랫폼 채널 삭제 실패: $e');
-            // 플랫폼 채널 실패 시 일반 삭제 시도
-            try {
-              await file.delete();
-            } catch (e2) {
-              debugPrint('일반 파일 삭제 실패: $e2');
-            }
-          }
-          
-          // 선택 목록과 사진 목록에서 제거
-          _selectedPhotos.remove(photo);
-          _photos.removeWhere((p) => p.path == photo.path);
+  // 파일 작업 네이티브 채널
+  static const MethodChannel _fileOpsChannel =
+      MethodChannel('com.ant_revolution.ant_gallary/file_operations');
 
-          // 폴더 내 사진 업데이트
-          for (int i = 0; i < _folders.length; i++) {
-            final folder = _folders[i];
-            if (folder.photos.any((p) => p.path == photo.path)) {
-              // 폴더에서 사진 제거
-              final updatedPhotos = folder.photos.where((p) => p.path != photo.path).toList();
-              
-              // 썸네일 업데이트
-              File? newThumbnail;
-              if (updatedPhotos.isNotEmpty) {
-                newThumbnail = updatedPhotos.first;
-              }
-              
-              // 폴더 업데이트
-              _folders[i] = folder.copyWith(
-                photos: updatedPhotos,
-                thumbnailFile: folder.thumbnailFile?.path == photo.path ? newThumbnail : folder.thumbnailFile,
-              );
-            }
-          }
-        } else {
-          // 파일이 이미 존재하지 않으면 삭제된 것으로 간주
-          _selectedPhotos.remove(photo);
-          _photos.removeWhere((p) => p.path == photo.path);
-        }
-      } catch (e) {
-        debugPrint('Error deleting photo: $e');
+  // 네이티브에 삭제를 요청하고 경로별 성공 여부를 돌려받는다.
+  // 여러 장을 한 번에 넘겨야 시스템 권한 대화상자도 한 번만 뜬다.
+  Future<Map<String, bool>> _deletePaths(List<String> paths) async {
+    final Map<String, bool> results = {};
+    if (paths.isEmpty) return results;
+
+    try {
+      final dynamic raw = await _fileOpsChannel.invokeMethod(
+        'deleteFiles',
+        {'filePaths': paths},
+      );
+      if (raw is Map) {
+        raw.forEach((key, value) => results[key.toString()] = value == true);
+      }
+    } catch (e) {
+      debugPrint('플랫폼 채널 삭제 실패: $e');
+    }
+
+    // 네이티브가 결과를 주지 못한 경로는 실제 파일 존재 여부로 판단한다
+    for (final photoPath in paths) {
+      if (!results.containsKey(photoPath)) {
+        results[photoPath] = !await File(photoPath).exists();
       }
     }
-    
+
+    return results;
+  }
+
+  // 사라진 사진을 메모리 상태(선택 목록, 사진 목록, 썸네일, 폴더)에서 제거
+  void _removePhotoFromState(String photoPath) {
+    _selectedPhotos.removeWhere((p) => p.path == photoPath);
+    _photos.removeWhere((p) => p.path == photoPath);
+    _thumbnailCache.remove(photoPath);
+
+    for (int i = 0; i < _folders.length; i++) {
+      final folder = _folders[i];
+      if (folder.photos.any((p) => p.path == photoPath)) {
+        final updatedPhotos =
+            folder.photos.where((p) => p.path != photoPath).toList();
+
+        // 썸네일 업데이트
+        final File? newThumbnail =
+            updatedPhotos.isNotEmpty ? updatedPhotos.first : null;
+
+        _folders[i] = folder.copyWith(
+          photos: updatedPhotos,
+          thumbnailFile: folder.thumbnailFile?.path == photoPath
+              ? newThumbnail
+              : folder.thumbnailFile,
+        );
+      }
+    }
+  }
+
+  // 선택된 사진 삭제
+  // 실제로 삭제된 사진만 목록에서 제거하고, 전부 성공했을 때만 true를 반환한다.
+  Future<bool> deleteSelectedPhotos() async {
+    if (_selectedPhotos.isEmpty) return false;
+
+    final List<String> paths = _selectedPhotos.map((p) => p.path).toList();
+    final Map<String, bool> results = await _deletePaths(paths);
+
+    int failed = 0;
+    for (final photoPath in paths) {
+      if (results[photoPath] == true) {
+        _removePhotoFromState(photoPath);
+      } else {
+        failed++;
+        debugPrint('삭제 실패: $photoPath');
+      }
+    }
+
     // 선택 모드 종료
     _isSelectionMode = false;
     _selectedPhotos.clear();
-    
+
     notifyListeners();
-    return true;
+    return failed == 0;
   }
 
   // 선택된 사진 다른 폴더로 이동
   Future<bool> moveSelectedPhotos(String targetFolderPath) async {
     if (_selectedPhotos.isEmpty) return false;
     if (targetFolderPath.isEmpty) return false;
-    
+
     bool success = true;
-    final MethodChannel platform = MethodChannel('com.ant_revolution.ant_gallary/file_operations');
-    
+
     try {
       // 대상 폴더 확인
       final Directory targetDir = Directory(targetFolderPath);
       if (!await targetDir.exists()) {
         await targetDir.create(recursive: true);
       }
-      
+
+      // 1) 먼저 전부 복사한다
+      final List<String> sourcePaths = [];
+      final Map<String, String> copiedTo = {};
+
       for (final photo in _selectedPhotos.toList()) {
         try {
           final File file = File(photo.path);
-          if (await file.exists()) {
-            // 새 파일 경로 생성
-            final String fileName = path.basename(photo.path);
-            final String newPath = path.join(targetFolderPath, fileName);
-            
-            // 같은 이름의 파일이 있으면 이름 변경
-            String uniquePath = newPath;
-            int count = 1;
-            while (await File(uniquePath).exists()) {
-              final String nameWithoutExtension = path.basenameWithoutExtension(fileName);
-              final String extension = path.extension(fileName);
-              uniquePath = path.join(targetFolderPath, '${nameWithoutExtension}_$count$extension');
-              count++;
-            }
-            
-            // 파일 복사
-            final File newFile = await file.copy(uniquePath);
-            
-            // 원본 파일 삭제 - 플랫폼 채널을 통한 강력한 삭제 시도
-            try {
-              await platform.invokeMethod('deleteFile', {'filePath': photo.path});
-              debugPrint('플랫폼 채널을 통한 원본 파일 삭제 성공: ${photo.path}');
-            } catch (e) {
-              debugPrint('플랫폼 채널 삭제 실패, 일반 삭제 시도: $e');
-              // 플랫폼 채널 실패 시 일반 삭제 시도
-              try {
-                await file.delete();
-                debugPrint('일반 파일 삭제 성공: ${photo.path}');
-              } catch (e2) {
-                debugPrint('일반 파일 삭제도 실패: $e2');
-                success = false;
-              }
-            }
-            
-            // 선택 목록과 사진 목록에서 제거
-            _selectedPhotos.remove(photo);
-            _photos.removeWhere((p) => p.path == photo.path);
-            
-            // 폴더 내 사진 업데이트
-            for (int i = 0; i < _folders.length; i++) {
-              final folder = _folders[i];
-              if (folder.photos.any((p) => p.path == photo.path)) {
-                // 폴더에서 사진 제거
-                final updatedPhotos = folder.photos.where((p) => p.path != photo.path).toList();
-                
-                // 썸네일 업데이트
-                File? newThumbnail;
-                if (updatedPhotos.isNotEmpty) {
-                  newThumbnail = updatedPhotos.first;
-                }
-                
-                // 폴더 업데이트
-                _folders[i] = folder.copyWith(
-                  photos: updatedPhotos,
-                  thumbnailFile: folder.thumbnailFile?.path == photo.path ? newThumbnail : folder.thumbnailFile,
-                );
-              }
-            }
+          if (!await file.exists()) {
+            _removePhotoFromState(photo.path);
+            continue;
           }
+
+          // 같은 이름의 파일이 있으면 이름 변경
+          final String fileName = path.basename(photo.path);
+          String uniquePath = path.join(targetFolderPath, fileName);
+          int count = 1;
+          while (await File(uniquePath).exists()) {
+            final String nameWithoutExtension =
+                path.basenameWithoutExtension(fileName);
+            final String extension = path.extension(fileName);
+            uniquePath = path.join(
+                targetFolderPath, '${nameWithoutExtension}_$count$extension');
+            count++;
+          }
+
+          await file.copy(uniquePath);
+          sourcePaths.add(photo.path);
+          copiedTo[photo.path] = uniquePath;
         } catch (e) {
-          debugPrint('Error moving photo: $e');
+          debugPrint('Error copying photo: $e');
           success = false;
         }
       }
-      
+
+      // 2) 복사본을 MediaStore에 색인한다.
+      //    색인해 두어야 다른 갤러리 앱에서도 보이고, 나중에 삭제도 정상 동작한다.
+      if (copiedTo.isNotEmpty) {
+        try {
+          await _fileOpsChannel.invokeMethod(
+            'scanFiles',
+            {'filePaths': copiedTo.values.toList()},
+          );
+        } catch (e) {
+          debugPrint('미디어 스캔 실패: $e');
+        }
+      }
+
+      // 3) 원본은 한 번에 삭제한다 (권한 대화상자도 한 번만 표시된다)
+      final Map<String, bool> deleteResults = await _deletePaths(sourcePaths);
+
+      final List<String> rollbackPaths = [];
+      for (final source in sourcePaths) {
+        if (deleteResults[source] == true) {
+          _removePhotoFromState(source);
+        } else {
+          // 원본을 지우지 못했으면 복사본을 되돌려 중복본이 남지 않게 한다
+          success = false;
+          debugPrint('원본 삭제 실패, 복사본 롤백: $source');
+          rollbackPaths.add(copiedTo[source]!);
+        }
+      }
+
+      if (rollbackPaths.isNotEmpty) {
+        await _deletePaths(rollbackPaths);
+      }
+
       // 선택 모드 종료
       _isSelectionMode = false;
       _selectedPhotos.clear();
-      
+
       notifyListeners();
-      
+
       // 폴더 목록 새로고침
       await loadFolders();
-      
+
       return success;
     } catch (e) {
       debugPrint('Error moving photos: $e');

@@ -12,19 +12,23 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import java.io.File
-import android.provider.DocumentsContract
 import android.content.Intent
 import android.app.Activity
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
+import android.media.MediaScannerConnection
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : FlutterActivity() {
     private val STRINGS_CHANNEL = "app_strings_channel"
     private val FILE_OPS_CHANNEL = "com.ant_revolution.ant_gallary/file_operations"
     private val PERMISSION_EVENT_CHANNEL = "com.ant_revolution.ant_gallary/permission_events"
     
-    // 마지막 삭제 응답 콜백 저장
-    private var lastDeleteCallback: MethodChannel.Result? = null
+    // 삭제 동의 대화상자 요청 코드
+    private val DELETE_REQUEST_CODE = 1001
     
     // 이벤트 싱크 객체
     private var permissionEventSink: EventChannel.EventSink? = null
@@ -100,40 +104,28 @@ class MainActivity : FlutterActivity() {
                 "deleteFile" -> {
                     val filePath = call.argument<String>("filePath")
                     if (filePath != null) {
-                        try {
-                            // 콜백 저장
-                            lastDeleteCallback = result
-                            
-                            // 백그라운드 스레드에서 삭제 작업 수행
-                            Thread {
-                                try {
-                                    val success = deleteFileFromMediaStore(filePath)
-                                    // 메인 스레드에서 결과 반환
-                                    activity?.runOnUiThread {
-                                        // 마지막 콜백이 현재 콜백과 일치하는지 확인
-                                        if (lastDeleteCallback === result) {
-                                            result.success(success)
-                                            lastDeleteCallback = null
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    activity?.runOnUiThread {
-                                        // 마지막 콜백이 현재 콜백과 일치하는지 확인
-                                        if (lastDeleteCallback === result) {
-                                            Log.e("MainActivity", "Error in background thread: ${e.message}")
-                                            result.error("DELETE_ERROR", "Error deleting file: ${e.message}", null)
-                                            lastDeleteCallback = null
-                                        }
-                                    }
-                                }
-                            }.start()
-                        } catch (e: Exception) {
-                            Log.e("MainActivity", "Error starting deletion thread: ${e.message}")
-                            result.error("DELETE_ERROR", "Error deleting file: ${e.message}", null)
-                            lastDeleteCallback = null
-                        }
+                        deleteFiles(listOf(filePath), result)
                     } else {
                         result.error("INVALID_ARGUMENTS", "File path is required", null)
+                    }
+                }
+                "deleteFiles" -> {
+                    val filePaths = call.argument<List<String>>("filePaths")
+                    if (filePaths != null && filePaths.isNotEmpty()) {
+                        deleteFiles(filePaths, result)
+                    } else {
+                        result.error("INVALID_ARGUMENTS", "File paths are required", null)
+                    }
+                }
+                "scanFiles" -> {
+                    val filePaths = call.argument<List<String>>("filePaths")
+                    if (filePaths != null) {
+                        Thread {
+                            filePaths.forEach { scanFileBlocking(it) }
+                            runOnUiThread { result.success(true) }
+                        }.start()
+                    } else {
+                        result.error("INVALID_ARGUMENTS", "File paths are required", null)
                     }
                 }
                 "openFilesForDelete" -> {
@@ -212,226 +204,216 @@ class MainActivity : FlutterActivity() {
             })
     }
     
-    // MediaStore API를 사용하여 파일 삭제
-    private fun deleteFileFromMediaStore(filePath: String): Boolean {
-        try {
-            Log.d("MainActivity", "Trying to delete file: $filePath")
-            val file = File(filePath)
-            if (!file.exists()) {
-                Log.d("MainActivity", "File does not exist: $filePath")
-                return true
-            }
-            
-            // Android 10 이상에서는 MediaStore API를 사용
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                Log.d("MainActivity", "Using MediaStore API on Android 10+")
-                val contentResolver = context.contentResolver
-                
-                // MediaStore에서 해당 파일의 URI 찾기
-                var uri = getMediaStoreUriFromPath(file.absolutePath, contentResolver)
-                
-                if (uri != null) {
-                    try {
-                        // MediaStore를 통해 삭제 시도
-                        Log.d("MainActivity", "Deleting via MediaStore: $uri")
-                        
-                        // Android 10 이상에서는 특별한 권한을 가진 삭제 메서드 사용
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            try {
-                                // 삭제 요청 - 이 요청은 비동기이지만 권한 요청 대화상자를 보냄
-                                val pendingIntent = MediaStore.createDeleteRequest(contentResolver, listOf(uri))
-                                activity?.startIntentSenderForResult(
-                                    pendingIntent.intentSender,
-                                    1001,
-                                    null,
-                                    0,
-                                    0,
-                                    0,
-                                    null
-                                )
-                                
-                                Log.d("MainActivity", "Sent delete permission request to user")
-                                return true
-                            } catch (e: Exception) {
-                                Log.e("MainActivity", "Error with createDeleteRequest: ${e.message}")
-                                // 권한 요청 실패 시 일반 삭제 시도
-                                contentResolver.delete(uri, null, null)
-                                return true
-                            }
-                        } else {
-                            // Android 9 이하에서는 일반 삭제
-                            contentResolver.delete(uri, null, null)
-                            return true
-                        }
+    // ---------------------------------------------------------------------
+    // 파일 삭제
+    //
+    // 삭제 경로는 세 가지다.
+    //  1) MediaStore에 색인되어 있고 우리 앱이 소유한 파일 -> 바로 삭제(대화상자 없음)
+    //  2) MediaStore에 색인되어 있지만 다른 앱이 소유한 파일 -> 사용자 동의 대화상자 필요
+    //  3) MediaStore에 아예 없는 파일 -> 미디어 스캔 후 재시도, 그래도 없으면 직접 삭제
+    //
+    // 이전 구현은 3번 경로에서 File.delete()의 반환값을 무시하고 항상 true를 돌려줬다.
+    // 그래서 색인되지 않은 파일은 대화상자도 뜨지 않고 실제로 삭제되지도 않으면서
+    // Flutter 쪽에는 성공으로 보고됐다.
+    // ---------------------------------------------------------------------
+    private data class ConsentRequest(val paths: List<String>, val intentSender: IntentSender)
+
+    private var deleteResultCallback: MethodChannel.Result? = null
+    private val deleteResults = LinkedHashMap<String, Boolean>()
+    private val consentQueue = ArrayDeque<ConsentRequest>()
+    private var pendingConsentPaths: List<String> = emptyList()
+
+    private fun deleteFiles(filePaths: List<String>, result: MethodChannel.Result) {
+        if (deleteResultCallback != null) {
+            result.error("DELETE_BUSY", "Another delete request is already in progress", null)
+            return
+        }
+        deleteResultCallback = result
+        deleteResults.clear()
+        consentQueue.clear()
+        pendingConsentPaths = emptyList()
+
+        Thread {
+            val resolver = context.contentResolver
+            val consentUris = mutableListOf<Uri>()
+            val consentPaths = mutableListOf<String>()
+
+            for (filePath in filePaths) {
+                val file = File(filePath)
+                if (!file.exists()) {
+                    deleteResults[filePath] = true
+                    continue
+                }
+
+                var uri = findMediaUri(file, resolver)
+                if (uri == null) {
+                    // 앱이 방금 복사한 파일 등 아직 색인되지 않은 경우: 스캔 후 재조회
+                    scanFileBlocking(filePath)
+                    uri = findMediaUri(file, resolver)
+                }
+
+                if (uri == null) {
+                    // MediaStore에 없는 파일: 직접 삭제하되 반환값을 반드시 확인한다
+                    val removed = try {
+                        file.delete()
                     } catch (e: Exception) {
-                        Log.e("MainActivity", "Error deleting via MediaStore: ${e.message}")
+                        Log.e("MainActivity", "Direct delete failed for $filePath: ${e.message}")
+                        false
                     }
-                }
-                
-                // 직접 파일 삭제 시도 (MediaStore가 실패하거나 URI가 없는 경우)
-                try {
-                    file.delete()
-                    return true
-                } catch (e: Exception) {
-                    Log.e("MainActivity", "Direct file deletion failed: ${e.message}")
-                    
-                    // SAF를 사용한 삭제 시도 (Android 10+)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        try {
-                            // 파일 URI 가져오기
-                            val fileUri = Uri.fromFile(file)
-                            val documentUri = getDocumentUriFromFileUri(fileUri)
-                            if (documentUri != null) {
-                                // DocumentsContract를 통한 삭제
-                                DocumentsContract.deleteDocument(context.contentResolver, documentUri)
-                                return true
-                            }
-                        } catch (e2: Exception) {
-                            Log.e("MainActivity", "SAF deletion failed: ${e2.message}")
-                        }
+                    deleteResults[filePath] = removed || !file.exists()
+                    if (deleteResults[filePath] != true) {
+                        Log.w("MainActivity", "Not in MediaStore and direct delete failed: $filePath")
                     }
+                    continue
                 }
-            } else {
-                // Android 9 이하에서는 일반 파일 삭제
+
                 try {
-                    file.delete()
-                    return true
+                    val rows = resolver.delete(uri, null, null)
+                    if (rows > 0 && !file.exists()) {
+                        deleteResults[filePath] = true
+                    } else {
+                        // 행만 지워지고 파일이 남았거나, 아무것도 지워지지 않은 경우
+                        consentUris.add(uri)
+                        consentPaths.add(filePath)
+                    }
+                } catch (e: SecurityException) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        // Android 11+: createDeleteRequest로 묶어서 한 번에 동의를 받는다
+                        consentUris.add(uri)
+                        consentPaths.add(filePath)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                               e is RecoverableSecurityException) {
+                        // Android 10: createDeleteRequest가 없으므로 파일별로 동의를 받는다
+                        consentQueue.add(
+                            ConsentRequest(listOf(filePath), e.userAction.actionIntent.intentSender)
+                        )
+                    } else {
+                        Log.e("MainActivity", "SecurityException deleting $filePath: ${e.message}")
+                        deleteResults[filePath] = false
+                    }
                 } catch (e: Exception) {
-                    Log.e("MainActivity", "Error deleting file: ${e.message}")
+                    Log.e("MainActivity", "Delete failed for $filePath: ${e.message}")
+                    deleteResults[filePath] = false
                 }
             }
-            
-            // 어떤 방법으로도 삭제하지 못했지만, 항상 성공으로 반환
-            return true
+
+            if (consentUris.isNotEmpty()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        val pendingIntent = MediaStore.createDeleteRequest(resolver, consentUris)
+                        consentQueue.add(ConsentRequest(consentPaths.toList(), pendingIntent.intentSender))
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "createDeleteRequest failed: ${e.message}")
+                        consentPaths.forEach { deleteResults[it] = false }
+                    }
+                } else {
+                    consentPaths.forEach { deleteResults[it] = false }
+                }
+            }
+
+            runOnUiThread { launchNextConsentRequest() }
+        }.start()
+    }
+
+    // 대기 중인 사용자 동의 요청을 하나씩 순차적으로 띄운다
+    private fun launchNextConsentRequest() {
+        val request = consentQueue.removeFirstOrNull()
+        if (request == null) {
+            finishDelete()
+            return
+        }
+
+        pendingConsentPaths = request.paths
+        try {
+            startIntentSenderForResult(request.intentSender, DELETE_REQUEST_CODE, null, 0, 0, 0, null)
         } catch (e: Exception) {
-            Log.e("MainActivity", "Error in deleteFileFromMediaStore: ${e.message}")
-            // 항상 성공으로 반환
-            return true
+            Log.e("MainActivity", "Failed to start delete consent dialog: ${e.message}")
+            request.paths.forEach { deleteResults[it] = false }
+            pendingConsentPaths = emptyList()
+            launchNextConsentRequest()
         }
     }
-    
-    // 파일 경로로부터 MediaStore URI 찾기
-    private fun getMediaStoreUriFromPath(filePath: String, contentResolver: ContentResolver): Uri? {
+
+    private fun finishDelete() {
+        val callback = deleteResultCallback ?: return
+        deleteResultCallback = null
+
+        val results = LinkedHashMap(deleteResults)
+        deleteResults.clear()
+        Log.d("MainActivity", "Delete finished: $results")
+        callback.success(results)
+    }
+
+    // 파일 경로로 MediaStore URI 찾기
+    //
+    // Images 컬렉션만 조회하면 이미지로 색인되지 않은 파일을 놓친다.
+    // Files 컬렉션을 조회한 뒤 MEDIA_TYPE에 맞는 URI로 변환한다.
+    // (파일명으로 다시 찾는 예전 폴백은 동명이인 파일을 지울 위험이 있어 제거했다.)
+    private fun findMediaUri(file: File, contentResolver: ContentResolver): Uri? {
         try {
-            Log.d("MainActivity", "Finding MediaStore URI for: $filePath")
-            val file = File(filePath)
-            
-            // 이미지 파일인 경우 - DATA 열로 검색
-            val selection = "${MediaStore.Images.Media.DATA} = ?"
-            val selectionArgs = arrayOf(file.absolutePath)
-            
-            // 쿼리 실행
+            val collection = MediaStore.Files.getContentUri("external")
             contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Images.Media._ID),
-                selection,
-                selectionArgs,
+                collection,
+                arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE),
+                "${MediaStore.Files.FileColumns.DATA} = ?",
+                arrayOf(file.absolutePath),
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                    val id = cursor.getLong(idColumn)
-                    val resultUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    Log.d("MainActivity", "Found MediaStore URI: $resultUri")
-                    return resultUri
-                }
-            }
-            
-            // 파일명으로 검색 시도 (경로가 다를 수 있음)
-            val fileName = file.name
-            val fileNameSelection = "${MediaStore.Images.Media.DISPLAY_NAME} = ?"
-            val fileNameSelectionArgs = arrayOf(fileName)
-            
-            contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Images.Media._ID),
-                fileNameSelection,
-                fileNameSelectionArgs,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                    val id = cursor.getLong(idColumn)
-                    val resultUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    Log.d("MainActivity", "Found MediaStore URI by filename: $resultUri")
-                    return resultUri
-                }
-            }
-            
-            Log.d("MainActivity", "No MediaStore URI found")
-            return null
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error getting MediaStore URI: ${e.message}")
-            return null
-        }
-    }
-    
-    // 파일 URI에서 Document URI 가져오기 (SAF에서 사용)
-    private fun getDocumentUriFromFileUri(fileUri: Uri): Uri? {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // 외부 미디어 스토리지에서만 작동
-                val externalContentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val path = fileUri.path ?: return null
-                val file = File(path)
-                
-                // 파일 이름으로 쿼리
-                val selection = MediaStore.Images.Media.DISPLAY_NAME + "=?"
-                val selectionArgs = arrayOf(file.name)
-                
-                context.contentResolver.query(
-                    externalContentUri,
-                    arrayOf(MediaStore.Images.Media._ID),
-                    selection,
-                    selectionArgs,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID))
-                        val contentUri = ContentUris.withAppendedId(externalContentUri, id)
-                        
-                        // SAF URI로 변환
-                        return try {
-                            val authority = "com.android.providers.media.documents"
-                            val documentId = "image:$id"
-                            DocumentsContract.buildDocumentUri(authority, documentId)
-                        } catch (e: Exception) {
-                            Log.e("MainActivity", "Error converting to document URI: ${e.message}")
-                            null
-                        }
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID))
+                    val mediaType = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                    )
+                    val base = when (mediaType) {
+                        MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ->
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        else -> collection
                     }
+                    return ContentUris.withAppendedId(base, id)
                 }
             }
             return null
         } catch (e: Exception) {
-            Log.e("MainActivity", "Error in getDocumentUriFromFileUri: ${e.message}")
+            Log.e("MainActivity", "Error getting MediaStore URI for ${file.absolutePath}: ${e.message}")
             return null
         }
     }
 
-    // 권한 요청 결과 처리
+    private fun getMediaStoreUriFromPath(filePath: String, contentResolver: ContentResolver): Uri? =
+        findMediaUri(File(filePath), contentResolver)
+
+    // 파일을 MediaStore에 색인한다(최대 3초 대기). 백그라운드 스레드에서만 호출할 것.
+    private fun scanFileBlocking(filePath: String) {
+        try {
+            val latch = CountDownLatch(1)
+            MediaScannerConnection.scanFile(context, arrayOf(filePath), null) { _, _ -> latch.countDown() }
+            latch.await(3, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Media scan failed for $filePath: ${e.message}")
+        }
+    }
+
+    // 삭제 동의 대화상자 결과 처리
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        
-        // 삭제 권한 요청 결과 처리
-        if (requestCode == 1001) {
-            Log.d("MainActivity", "Received delete permission result: $resultCode")
-            
-            // 권한이 주어졌다면 resultCode는 RESULT_OK (-1)
-            val permissionGranted = resultCode == RESULT_OK
-            
-            // 권한 결과에 따라 이벤트 발송
-            permissionEventSink?.success(mapOf(
-                "event" to "delete_permission_result",
-                "granted" to permissionGranted
-            ))
-            
-            // 항상 성공으로 처리
-            lastDeleteCallback?.let {
-                it.success(true)
-                lastDeleteCallback = null
-            }
-        }
+
+        if (requestCode != DELETE_REQUEST_CODE) return
+
+        val granted = resultCode == RESULT_OK
+        Log.d("MainActivity", "Received delete permission result: granted=$granted")
+
+        // 동의 여부가 아니라 실제로 파일이 사라졌는지로 성공을 판단한다
+        pendingConsentPaths.forEach { deleteResults[it] = !File(it).exists() }
+        pendingConsentPaths = emptyList()
+
+        permissionEventSink?.success(mapOf(
+            "event" to "delete_permission_result",
+            "granted" to granted
+        ))
+
+        launchNextConsentRequest()
     }
 
     // 파일 공유 기능

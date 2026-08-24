@@ -171,11 +171,22 @@ class _PhotoScreenState extends State<PhotoScreen> {
     if (!mounted || confirmDelete != true) return;
     
     // 앱 내에서 직접 삭제
-    await provider.deleteSelectedPhotos();
+    final bool deleted = await provider.deleteSelectedPhotos();
     
     // 항상 페이지 새로고침
     if (mounted) {
       await _loadPhotos();
+    }
+    
+    // 실제 삭제 결과를 알려준다
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(deleted
+              ? AppStrings.get('delete_success')
+              : AppStrings.get('delete_error')),
+        ),
+      );
     }
   }
 
