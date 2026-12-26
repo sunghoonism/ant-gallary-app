@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:file_picker/file_picker.dart';
@@ -285,7 +285,7 @@ class _FolderScreenState extends State<FolderScreen> {
       }
       
       // 디렉토리 선택 다이얼로그 표시
-      String? result = await FilePicker.platform.getDirectoryPath();
+      String? result = await FilePicker.getDirectoryPath();
       
       // 선택된 경로가 없으면 기본 경로 제안
       if (result == null || result.isEmpty) {
